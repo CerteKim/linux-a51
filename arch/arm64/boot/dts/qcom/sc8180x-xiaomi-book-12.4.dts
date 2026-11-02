@@ -1210,6 +1210,7 @@
 };
 
 &usb_mp {
+	wakeup-source;
 	status = "okay";
 };
 
