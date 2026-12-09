@@ -59,6 +59,10 @@
 	status = "disabled";
 };
 
+&venus {
+	status = "disabled";
+};
+
 &videocc {
 	status = "disabled";
 };
