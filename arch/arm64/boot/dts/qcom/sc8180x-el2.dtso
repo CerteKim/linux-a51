@@ -63,6 +63,10 @@
 	status = "disabled";
 };
 
+&venus_sec_non_pixel {
+	status = "disabled";
+};
+
 &videocc {
 	status = "disabled";
 };

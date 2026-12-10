@@ -1030,6 +1030,13 @@
 };
 
 &soc {
+	venus_sec_non_pixel: venus-sec-non-pixel {
+		compatible = "certe,sc8180x-venus-sec-non-pixel";
+		iommus = <&apps_smmu 0x2304 0x60>;
+		qcom,secure-vmid = <QCOM_SCM_VMID_CP_NON_PIXEL>;
+		status = "okay";
+	};
+
 	slimbam: dma-controller@17184000 {
 		compatible = "qcom,bam-v1.7.4", "qcom,bam-v1.7.0";
 		reg = <0x0 0x17184000 0x0 0x2a000>;
