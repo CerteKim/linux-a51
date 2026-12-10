@@ -6,6 +6,8 @@
 #include <linux/acpi.h>
 #include <linux/adreno-smmu-priv.h>
 #include <linux/delay.h>
+#include <linux/gfp.h>
+#include <linux/mm.h>
 #include <linux/of_device.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/platform_device.h>
@@ -430,6 +432,59 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 	{ }
 };
 
+static void *qcom_smmu_alloc_secure_pgtable(void *cookie, size_t size, gfp_t gfp)
+{
+	struct arm_smmu_domain *smmu_domain = cookie;
+	struct qcom_scm_vmperm dst[2] = {
+		{ .vmid = QCOM_SCM_VMID_HLOS, .perm = QCOM_SCM_PERM_RW },
+		{ .vmid = smmu_domain->secure_vmid, .perm = QCOM_SCM_PERM_READ },
+	};
+	u64 src_vm = BIT_ULL(QCOM_SCM_VMID_HLOS);
+	size_t alloc_sz = PAGE_ALIGN(size);
+	void *pages;
+	int ret;
+
+	if (!gfpflags_allow_blocking(gfp))
+		return NULL;
+
+	pages = alloc_pages_exact(alloc_sz, gfp | __GFP_ZERO);
+	if (!pages)
+		return NULL;
+
+	ret = qcom_scm_assign_mem(virt_to_phys(pages), alloc_sz, &src_vm, dst, 2);
+	if (ret) {
+		dev_err(smmu_domain->smmu->dev,
+			"secure pgtable assign_mem(vmid=%#x, sz=%zu) failed: %d\n",
+			smmu_domain->secure_vmid, alloc_sz, ret);
+		free_pages_exact(pages, alloc_sz);
+		return NULL;
+	}
+
+	return pages;
+}
+
+static void qcom_smmu_free_secure_pgtable(void *cookie, void *pages, size_t size)
+{
+	struct arm_smmu_domain *smmu_domain = cookie;
+	struct qcom_scm_vmperm dst = {
+		.vmid = QCOM_SCM_VMID_HLOS,
+		.perm = QCOM_SCM_PERM_RWX,
+	};
+	u64 src_vm = BIT_ULL(QCOM_SCM_VMID_HLOS) | BIT_ULL(smmu_domain->secure_vmid);
+	size_t alloc_sz = PAGE_ALIGN(size);
+	int ret;
+
+	ret = qcom_scm_assign_mem(virt_to_phys(pages), alloc_sz, &src_vm, &dst, 1);
+	if (ret) {
+		dev_err(smmu_domain->smmu->dev,
+			"secure pgtable unassign(vmid=%#x, sz=%zu) failed: %d\n",
+			smmu_domain->secure_vmid, alloc_sz, ret);
+		return;
+	}
+
+	free_pages_exact(pages, alloc_sz);
+}
+
 static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
 {
@@ -437,6 +492,7 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
 	const struct of_device_id *client_match;
 	int cbndx = smmu_domain->cfg.cbndx;
+	u32 vmid = 0;
 
 	smmu_domain->cfg.flush_walk_prefer_tlbiasid = true;
 
@@ -444,6 +500,16 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 
 	if (client_match)
 		qcom_smmu_set_actlr_dev(dev, smmu, cbndx, client_match);
+
+	if (dev && dev->of_node &&
+	    !of_property_read_u32(dev->of_node, "qcom,secure-vmid", &vmid) &&
+	    vmid && vmid != QCOM_SCM_VMID_HLOS) {
+		smmu_domain->secure_vmid = vmid;
+		pgtbl_cfg->alloc = qcom_smmu_alloc_secure_pgtable;
+		pgtbl_cfg->free = qcom_smmu_free_secure_pgtable;
+		dev_info(dev, "arm-smmu: secure pgtable sharing enabled for VMID %#x (cb=%d)\n",
+			 vmid, cbndx);
+	}
 
 	return 0;
 }
