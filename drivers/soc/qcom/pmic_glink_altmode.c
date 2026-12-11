@@ -384,6 +384,8 @@ static void pmic_glink_altmode_worker(struct work_struct *work)
 		pmic_glink_altmode_enable_usb(altmode, alt_port);
 	} else if (alt_port->mux_ctrl == MUX_CTRL_STATE_NO_CONN) {
 		pmic_glink_altmode_safe(altmode, alt_port);
+		drm_aux_hpd_bridge_notify(&alt_port->bridge->dev,
+					  connector_status_disconnected);
 	} else {
 		dev_err(altmode->dev, "Got unknown mux_ctrl: %u on port %u, forcing safe mode\n",
 			alt_port->mux_ctrl, alt_port->index);
@@ -438,7 +440,12 @@ static void pmic_glink_altmode_sc8180xp_notify(struct pmic_glink_altmode *altmod
 	hpd_state = FIELD_GET(SC8180X_HPD_STATE_MASK, notification);
 	hpd_irq = FIELD_GET(SC8180X_HPD_IRQ_MASK, notification);
 
-	svid = mux == 2 ? USB_TYPEC_DP_SID : 0;
+	svid = (mux == MUX_CTRL_STATE_DP4LN || mux == MUX_CTRL_STATE_USB3_DP) ?
+		USB_TYPEC_DP_SID : 0;
+
+	dev_dbg(altmode->dev,
+		"sc8180x notify: raw=0x%08x port=%u orient=%u mux=%u mode=%u hpd=%u irq=%u svid=0x%04x\n",
+		notification, port, orientation, mux, mode, hpd_state, hpd_irq, svid);
 
 	if (port >= ARRAY_SIZE(altmode->ports) || !altmode->ports[port].altmode) {
 		dev_dbg(altmode->dev, "notification on undefined port %d\n", port);
@@ -448,7 +455,8 @@ static void pmic_glink_altmode_sc8180xp_notify(struct pmic_glink_altmode *altmod
 	alt_port = &altmode->ports[port];
 	alt_port->orientation = pmic_glink_altmode_orientation(orientation);
 	alt_port->svid = svid;
-	alt_port->mode = mode;
+	alt_port->mux_ctrl = mux;
+	alt_port->mode = mode ? mode - DPAM_HPD_A : 0;
 	alt_port->hpd_state = hpd_state;
 	alt_port->hpd_irq = hpd_irq;
 	schedule_work(&alt_port->work);
