@@ -1179,7 +1179,15 @@ static void gc5035_set_power(struct gc5035 *gc5035, int on)
 
 static int gc5035_write_reg(struct gc5035 *gc5035, u8 reg, u8 val)
 {
-	return i2c_smbus_write_byte_data(gc5035->client, reg, val);
+	int ret, attempt;
+
+	for (attempt = 0; attempt < 3; attempt++) {
+		ret = i2c_smbus_write_byte_data(gc5035->client, reg, val);
+		if (!ret)
+			return 0;
+		usleep_range(2000, 3000);
+	}
+	return ret;
 }
 
 static int gc5035_write_array(struct gc5035 *gc5035,
@@ -1200,15 +1208,18 @@ static int gc5035_write_array(struct gc5035 *gc5035,
 
 static int gc5035_read_reg(struct gc5035 *gc5035, u8 reg, u8 *val)
 {
-	int ret;
+	int ret, attempt;
 
-	ret = i2c_smbus_read_byte_data(gc5035->client, reg);
-	if (ret < 0)
-		return ret;
+	for (attempt = 0; attempt < 3; attempt++) {
+		ret = i2c_smbus_read_byte_data(gc5035->client, reg);
+		if (ret >= 0) {
+			*val = (unsigned char)ret;
+			return 0;
+		}
+		usleep_range(2000, 3000);
+	}
 
-	*val = (unsigned char)ret;
-
-	return 0;
+	return ret;
 }
 
 static int gc5035_otp_read_data(struct gc5035 *gc5035, u16 bit_addr, u8 *data,

@@ -199,14 +199,18 @@ static int gt9769_write_reg(struct i2c_adapter *adap, u16 addr, u8 reg, u8 val)
 static int gt9769_write_dac(struct s5k3l6xx *s5k, u16 pos)
 {
 	struct i2c_adapter *adap = s5k->client->adapter;
-	int ret;
+	int ret, attempt;
 
-	ret = gt9769_write_reg(adap, s5k->vcm_addr, 0x03, (pos >> 8) & 0x03);
-	if (!ret)
-		ret = gt9769_write_reg(adap, s5k->vcm_addr, 0x04, pos & 0xff);
-	if (ret)
-		dev_warn_ratelimited(&s5k->client->dev,
-				     "A51 GT9769T set_pos(%u) failed: %d\n", pos, ret);
+	for (attempt = 0; attempt < 2; attempt++) {
+		ret = gt9769_write_reg(adap, s5k->vcm_addr, 0x03, (pos >> 8) & 0x03);
+		if (!ret)
+			ret = gt9769_write_reg(adap, s5k->vcm_addr, 0x04, pos & 0xff);
+		if (!ret)
+			return 0;
+		usleep_range(2000, 3000);
+	}
+	dev_warn_ratelimited(&s5k->client->dev,
+			     "A51 GT9769T set_pos(%u) failed: %d\n", pos, ret);
 	return ret;
 }
 
@@ -770,10 +774,13 @@ static int s5k3l6xx_write_reg(struct i2c_client *client, u16 reg,
 	while (val_i < 4)
 		buf[buf_i++] = val_p[val_i++];
 
-	if (i2c_master_send(client, buf, len + 2) != len + 2)
-		return -EIO;
+	for (int attempt = 0; attempt < 3; attempt++) {
+		if (i2c_master_send(client, buf, len + 2) == len + 2)
+			return 0;
+		usleep_range(2000, 3000);
+	}
 
-	return 0;
+	return -EIO;
 }
 
 static int s5k3l6xx_write_array(struct i2c_client *client,
@@ -816,13 +823,16 @@ static int s5k3l6xx_read_reg(struct i2c_client *client, u16 reg,
 	msgs[1].len = len;
 	msgs[1].buf = &data_be_p[4 - len];
 
-	ret = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
-	if (ret != ARRAY_SIZE(msgs))
-		return -EIO;
+	for (int attempt = 0; attempt < 3; attempt++) {
+		ret = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
+		if (ret == ARRAY_SIZE(msgs)) {
+			*val = be32_to_cpu(data_be);
+			return 0;
+		}
+		usleep_range(2000, 3000);
+	}
 
-	*val = be32_to_cpu(data_be);
-
-	return 0;
+	return -EIO;
 }
 
 static int s5k3l6xx_get_reso_dist(const struct s5k3l6xx_mode *mode,
