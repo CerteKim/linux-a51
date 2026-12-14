@@ -592,6 +592,8 @@ static int qcom_pas_attach(struct rproc *rproc)
 	pas->q6v5.running = true;
 	ret = irq_get_irqchip_state(pas->q6v5.fatal_irq,
 				    IRQCHIP_STATE_LINE_LEVEL, &crash_state);
+	if (ret == -ENODEV && device_property_read_bool(pas->dev, "qcom,broken-reset"))
+		return qcom_q6v5_attach(&pas->q6v5);
 	if (ret)
 		goto disable_running;
 
@@ -1063,6 +1065,12 @@ static int qcom_pas_probe(struct platform_device *pdev)
 			msleep(100);
 			ret = qcom_q6v5_read_smp2p_state(&pas->q6v5);
 		}
+	}
+
+	if (broken_reset && rproc->state == RPROC_OFFLINE && ret == -ENODEV) {
+		dev_info(&pdev->dev,
+			 "SMP2P state unavailable in EL2; attaching to pre-booted remoteproc\n");
+		rproc->state = RPROC_DETACHED;
 	}
 
 	if (broken_reset && rproc->state == RPROC_OFFLINE) {
