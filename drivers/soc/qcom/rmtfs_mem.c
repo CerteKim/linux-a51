@@ -236,6 +236,12 @@ static int qcom_rmtfs_mem_probe(struct platform_device *pdev)
 		goto put_device;
 	}
 
+	if (of_property_read_bool(node, "qcom,el2-preassigned")) {
+		dev_info(&pdev->dev, "rmtfs_mem pre-assigned at EL1, skipping SCM assign\n");
+		dev_set_drvdata(&pdev->dev, rmtfs_mem);
+		return 0;
+	}
+
 	num_vmids = of_property_count_u32_elems(node, "qcom,vmid");
 	if (num_vmids == -EINVAL) {
 		/* qcom,vmid is optional */
