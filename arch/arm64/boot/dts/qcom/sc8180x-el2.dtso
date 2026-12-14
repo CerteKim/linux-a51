@@ -59,16 +59,16 @@
 	status = "disabled";
 };
 
-&venus {
-	status = "disabled";
-};
-
 &venus_sec_non_pixel {
-	status = "disabled";
+	qcom,secure-vmid = <0>;
 };
 
-&videocc {
-	status = "disabled";
+&soc {
+	venus_firmware: venus-firmware {
+		compatible = "certe,sc8180x-venus-firmware";
+		iommus = <&apps_smmu 0x2342 0>;
+		status = "okay";
+	};
 };
 
 &scm {
