@@ -110,6 +110,15 @@ config VIDEO_GC2145
 	  To compile this driver as a module, choose M here: the
 	  module will be called gc2145.
 
+config VIDEO_GC5035
+	tristate "GalaxyCore GC5035 sensor support"
+	help
+	  This is a V4L2 sensor-level driver for GalaxyCore GC5035
+	  5 Mpixel camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called gc5035.
+
 config VIDEO_HI556
 	tristate "Hynix Hi-556 sensor support"
 	help
@@ -793,6 +802,15 @@ config VIDEO_S5C73M3
 	help
 	  This is a V4L2 sensor driver for Samsung S5C73M3
 	  8 Mpixel camera.
+
+config VIDEO_S5K3L6
+	tristate "Samsung S5K3L6 sensor support"
+	help
+	  This is a V4L2 sensor driver for Samsung S5K3L6 13MP raw
+	  camera sensor with GT9769T VCM focus support.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k3l6.
 
 config VIDEO_S5K3M5
 	tristate "Samsung S5K3M5 sensor support"
