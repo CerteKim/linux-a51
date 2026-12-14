@@ -72,6 +72,10 @@ static struct v4l2_subdev *video_remote_subdev(struct camss_video *video,
 {
 	struct media_pad *remote;
 
+	if (!video->vdev.entity.graph_obj.mdev ||
+	    !video->vdev.entity.links.next)
+		return NULL;
+
 	remote = media_pad_remote_pad_first(&video->pad);
 
 	if (!remote || !is_media_entity_v4l2_subdev(remote->entity))
@@ -249,6 +253,38 @@ static int video_prepare_streaming(struct vb2_queue *q)
 	return ret;
 }
 
+static void video_stop_subdevs_until(struct camss_video *video,
+				     struct media_entity *stop_entity)
+{
+	struct video_device *vdev = &video->vdev;
+	struct media_entity *entity;
+	struct media_pad *pad;
+	struct v4l2_subdev *subdev;
+	int ret;
+
+	entity = &vdev->entity;
+	while (1) {
+		pad = &entity->pads[0];
+		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+			break;
+
+		pad = media_pad_remote_pad_first(pad);
+		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+			break;
+
+		entity = pad->entity;
+		if (entity == stop_entity)
+			break;
+
+		subdev = media_entity_to_v4l2_subdev(entity);
+		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
+		if (ret && ret != -ENOIOCTLCMD)
+			dev_err(video->camss->dev,
+				"Video pipeline stop failed on %s: %d\n",
+				subdev->name, ret);
+	}
+}
+
 static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct camss_video *video = vb2_get_drv_priv(q);
@@ -282,8 +318,10 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 		subdev = media_entity_to_v4l2_subdev(entity);
 
 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
-		if (ret < 0 && ret != -ENOIOCTLCMD)
+		if (ret < 0 && ret != -ENOIOCTLCMD) {
+			video_stop_subdevs_until(video, entity);
 			goto error;
+		}
 	}
 
 	return 0;
@@ -301,31 +339,8 @@ static void video_stop_streaming(struct vb2_queue *q)
 {
 	struct camss_video *video = vb2_get_drv_priv(q);
 	struct video_device *vdev = &video->vdev;
-	struct media_entity *entity;
-	struct media_pad *pad;
-	struct v4l2_subdev *subdev;
-	int ret;
 
-	entity = &vdev->entity;
-	while (1) {
-		pad = &entity->pads[0];
-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
-			break;
-
-		pad = media_pad_remote_pad_first(pad);
-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
-			break;
-
-		entity = pad->entity;
-		subdev = media_entity_to_v4l2_subdev(entity);
-
-		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
-
-		if (ret) {
-			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
-			return;
-		}
-	}
+	video_stop_subdevs_until(video, NULL);
 
 	video_device_pipeline_stop(vdev);
 
@@ -466,6 +481,7 @@ static int __video_try_fmt(struct camss_video *video, struct v4l2_format *f)
 	struct v4l2_pix_format_mplane *pix_mp;
 	const struct camss_format_info *fi;
 	struct v4l2_plane_pix_format *p;
+	struct v4l2_format sd_fmt = { 0 };
 	u32 bytesperline[3] = { 0 };
 	u32 sizeimage[3] = { 0 };
 	u32 width, height;
@@ -473,6 +489,15 @@ static int __video_try_fmt(struct camss_video *video, struct v4l2_format *f)
 	int i, j;
 
 	pix_mp = &f->fmt.pix_mp;
+
+	if (!video->line_based && video->vdev.entity.graph_obj.mdev) {
+		sd_fmt.fmt.pix_mp.pixelformat = pix_mp->pixelformat;
+		if (video_get_subdev_format(video, &sd_fmt) == 0) {
+			pix_mp->pixelformat = sd_fmt.fmt.pix_mp.pixelformat;
+			pix_mp->width = sd_fmt.fmt.pix_mp.width;
+			pix_mp->height = sd_fmt.fmt.pix_mp.height;
+		}
+	}
 
 	if (video->line_based)
 		for (i = 0; i < pix_mp->num_planes && i < 3; i++) {

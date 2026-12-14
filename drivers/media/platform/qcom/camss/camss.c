@@ -5176,6 +5176,28 @@ static int camss_subdev_notifier_bound(struct v4l2_async_notifier *async,
 
 	csiphy->cfg.csi2 = &csd->interface.csi2;
 	subdev->host_priv = csiphy;
+	{
+		struct media_entity *input = &csiphy->subdev.entity;
+		struct media_entity *sensor = &subdev->entity;
+		unsigned int i;
+		int ret;
+
+		for (i = 0; i < sensor->num_pads; i++) {
+			if (sensor->pads[i].flags & MEDIA_PAD_FL_SOURCE)
+				break;
+		}
+		if (i < sensor->num_pads &&
+		    !media_entity_find_link(&sensor->pads[i], &input->pads[MSM_CSIPHY_PAD_SINK])) {
+			ret = media_create_pad_link(sensor, i, input,
+						    MSM_CSIPHY_PAD_SINK,
+						    MEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED);
+			if (ret < 0)
+				camss_link_err(camss, sensor->name, input->name, ret);
+		}
+		ret = v4l2_device_register_subdev_nodes(&camss->v4l2_dev);
+		if (ret < 0)
+			dev_warn(camss->dev, "failed to register subdev nodes: %d\n", ret);
+	}
 
 	return 0;
 }
@@ -5208,6 +5230,8 @@ static int camss_subdev_notifier_complete(struct v4l2_async_notifier *async)
 			return -EINVAL;
 		}
 
+		if (media_entity_find_link(&sensor->pads[i], &input->pads[MSM_CSIPHY_PAD_SINK]))
+			continue;
 		ret = media_create_pad_link(sensor, i, input,
 					    MSM_CSIPHY_PAD_SINK,
 					    MEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED);
@@ -5346,6 +5370,33 @@ static void camss_genpd_cleanup(struct camss *camss)
 	dev_pm_domain_detach(camss->genpd, true);
 }
 
+void camss_set_privacy_led(struct camss *camss, u8 csiphy_id, bool on)
+{
+	mutex_lock(&camss->privacy_led_lock);
+
+	if (csiphy_id == 0 || csiphy_id == 3) {
+		if (on)
+			camss->front_led_refcnt++;
+		else if (camss->front_led_refcnt > 0)
+			camss->front_led_refcnt--;
+
+		if (camss->privacy_led_front)
+			gpiod_set_value_cansleep(camss->privacy_led_front,
+						 camss->front_led_refcnt > 0 ? 1 : 0);
+	} else if (csiphy_id == 2) {
+		if (on)
+			camss->rear_led_refcnt++;
+		else if (camss->rear_led_refcnt > 0)
+			camss->rear_led_refcnt--;
+
+		if (camss->privacy_led_rear)
+			gpiod_set_value_cansleep(camss->privacy_led_rear,
+						 camss->rear_led_refcnt > 0 ? 1 : 0);
+	}
+
+	mutex_unlock(&camss->privacy_led_lock);
+}
+
 /*
  * camss_probe - Probe CAMSS platform device
  * @pdev: Pointer to CAMSS platform device
@@ -5367,6 +5418,23 @@ static int camss_probe(struct platform_device *pdev)
 	atomic_set(&camss->ref_count, 0);
 	camss->dev = dev;
 	platform_set_drvdata(pdev, camss);
+	mutex_init(&camss->privacy_led_lock);
+
+	camss->privacy_led_front =
+		devm_gpiod_get_optional(dev, "privacy-led-front", GPIOD_OUT_LOW);
+	if (IS_ERR(camss->privacy_led_front)) {
+		dev_warn(dev, "Failed to get front privacy LED GPIO: %ld\n",
+			 PTR_ERR(camss->privacy_led_front));
+		camss->privacy_led_front = NULL;
+	}
+
+	camss->privacy_led_rear =
+		devm_gpiod_get_optional(dev, "privacy-led-rear", GPIOD_OUT_LOW);
+	if (IS_ERR(camss->privacy_led_rear)) {
+		dev_warn(dev, "Failed to get rear privacy LED GPIO: %ld\n",
+			 PTR_ERR(camss->privacy_led_rear));
+		camss->privacy_led_rear = NULL;
+	}
 
 	camss->csiphy = devm_kcalloc(dev, camss->res->csiphy_num,
 				     sizeof(*camss->csiphy), GFP_KERNEL);
@@ -5460,6 +5528,21 @@ static int camss_probe(struct platform_device *pdev)
 		goto err_media_device_unregister;
 	}
 
+	camss->dummy_buf_size = 18 * 1024 * 1024;
+	camss->dummy_buf = dma_alloc_coherent(camss->dev, camss->dummy_buf_size,
+					      &camss->dummy_buf_iova,
+					      GFP_KERNEL | __GFP_NOWARN);
+	if (!camss->dummy_buf) {
+		camss->dummy_buf_size = 4 * 1024 * 1024;
+		camss->dummy_buf = dma_alloc_coherent(camss->dev, camss->dummy_buf_size,
+						      &camss->dummy_buf_iova,
+						      GFP_KERNEL | __GFP_NOWARN);
+	}
+	if (!camss->dummy_buf) {
+		camss->dummy_buf_size = 0;
+		camss->dummy_buf_iova = 0;
+	}
+
 	return 0;
 
 err_media_device_unregister:
@@ -5480,6 +5563,16 @@ err_genpd_cleanup:
 
 void camss_delete(struct camss *camss)
 {
+	if (camss->dummy_buf) {
+		dma_free_coherent(camss->dev,
+				  camss->dummy_buf_size,
+				  camss->dummy_buf,
+				  camss->dummy_buf_iova);
+		camss->dummy_buf = NULL;
+		camss->dummy_buf_iova = 0;
+		camss->dummy_buf_size = 0;
+	}
+
 	v4l2_device_unregister(&camss->v4l2_dev);
 	media_device_unregister(&camss->media_dev);
 	media_device_cleanup(&camss->media_dev);
@@ -5496,6 +5589,11 @@ void camss_delete(struct camss *camss)
 static void camss_remove(struct platform_device *pdev)
 {
 	struct camss *camss = platform_get_drvdata(pdev);
+
+	if (camss->privacy_led_front)
+		gpiod_set_value_cansleep(camss->privacy_led_front, 0);
+	if (camss->privacy_led_rear)
+		gpiod_set_value_cansleep(camss->privacy_led_rear, 0);
 
 	v4l2_async_nf_unregister(&camss->notifier);
 	v4l2_async_nf_cleanup(&camss->notifier);
@@ -5739,7 +5837,230 @@ static const struct camss_resources x1e80100_resources = {
 	.vfe_num = ARRAY_SIZE(vfe_res_x1e80100),
 };
 
+/*
+ * SC8180X / Titan 175 CAMSS resources: 4 CSIPHYs, 2 full IFE/CSID pairs
+ * (vfe0/csid0, vfe1/csid1) and 2 IFE-Lite/CSID-Lite pairs (vfe_lite0/csid_lite0,
+ * vfe_lite1/csid_lite1). Rates match SC8180X CAMCC frequency tables.
+ */
+static const struct camss_subdev_resources csiphy_res_sc8180x[] = {
+	{
+		.clock = { "camnoc_axi", "slow_ahb_src", "cpas_ahb",
+			   "csiphy0", "csiphy0_timer" },
+		.clock_rate = { { 0 }, { 80000000 }, { 0 },
+				{ 400000000 }, { 300000000 } },
+		.reg = { "csiphy0" },
+		.interrupt = { "csiphy0" },
+		.csiphy = {
+			.id = 0,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845,
+		},
+	},
+	{
+		.clock = { "camnoc_axi", "slow_ahb_src", "cpas_ahb",
+			   "csiphy1", "csiphy1_timer" },
+		.clock_rate = { { 0 }, { 80000000 }, { 0 },
+				{ 400000000 }, { 300000000 } },
+		.reg = { "csiphy1" },
+		.interrupt = { "csiphy1" },
+		.csiphy = {
+			.id = 1,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845,
+		},
+	},
+	{
+		.clock = { "camnoc_axi", "slow_ahb_src", "cpas_ahb",
+			   "csiphy2", "csiphy2_timer" },
+		.clock_rate = { { 0 }, { 80000000 }, { 0 },
+				{ 400000000 }, { 300000000 } },
+		.reg = { "csiphy2" },
+		.interrupt = { "csiphy2" },
+		.csiphy = {
+			.id = 2,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845,
+		},
+	},
+	{
+		.clock = { "camnoc_axi", "slow_ahb_src", "cpas_ahb",
+			   "csiphy3", "csiphy3_timer" },
+		.clock_rate = { { 0 }, { 80000000 }, { 0 },
+				{ 400000000 }, { 300000000 } },
+		.reg = { "csiphy3" },
+		.interrupt = { "csiphy3" },
+		.csiphy = {
+			.id = 3,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845,
+		},
+	},
+};
+
+static const struct camss_subdev_resources csid_res_sc8180x[] = {
+	/* CSID0 */
+	{
+		.clock = { "vfe0_cphy_rx", "vfe0_csid", "vfe0", "vfe0_axi" },
+		.clock_rate = { { 400000000 },
+				{ 400000000, 480000000, 600000000 },
+				{ 0 },
+				{ 0 } },
+		.reg = { "csid0" },
+		.interrupt = { "csid0" },
+		.csid = {
+			.hw_ops = &csid_ops_gen2,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2,
+		},
+	},
+	/* CSID1 */
+	{
+		.clock = { "vfe1_cphy_rx", "vfe1_csid", "vfe1", "vfe1_axi" },
+		.clock_rate = { { 400000000 },
+				{ 400000000, 480000000, 600000000 },
+				{ 0 },
+				{ 0 } },
+		.reg = { "csid1" },
+		.interrupt = { "csid1" },
+		.csid = {
+			.hw_ops = &csid_ops_gen2,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2,
+		},
+	},
+	/* CSID_LITE0 */
+	{
+		.clock = { "vfe_lite0_cphy_rx", "vfe_lite0_csid", "vfe_lite0" },
+		.clock_rate = { { 400000000 },
+				{ 400000000, 480000000, 600000000 },
+				{ 0 } },
+		.reg = { "csid_lite0" },
+		.interrupt = { "csid_lite0" },
+		.csid = {
+			.is_lite = true,
+			.hw_ops = &csid_ops_gen2,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2,
+		},
+	},
+	/* CSID_LITE1 */
+	{
+		.clock = { "vfe_lite1_cphy_rx", "vfe_lite1_csid", "vfe_lite1" },
+		.clock_rate = { { 400000000 },
+				{ 400000000, 480000000, 600000000 },
+				{ 0 } },
+		.reg = { "csid_lite1" },
+		.interrupt = { "csid_lite1" },
+		.csid = {
+			.is_lite = true,
+			.hw_ops = &csid_ops_gen2,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2,
+		},
+	},
+};
+
+static const struct camss_subdev_resources vfe_res_sc8180x[] = {
+	/* VFE0 */
+	{
+		.clock = { "gcc_axi_hf", "gcc_axi_sf", "camnoc_axi",
+			   "camnoc_dcd_xo", "cpas_ahb", "slow_ahb_src",
+			   "vfe0", "vfe0_axi", "vfe0_dsp" },
+		.clock_rate = { { 0 }, { 0 }, { 320000000, 400000000, 480000000 },
+				{ 0 }, { 0 }, { 80000000 },
+				{ 400000000, 558000000, 637000000, 760000000 },
+				{ 0 }, { 0 } },
+		.reg = { "vfe0" },
+		.interrupt = { "vfe0" },
+		.vfe = {
+			.line_num = 3,
+			.has_pd = true,
+			.pd_name = "ife0",
+			.hw_ops = &vfe_ops_170,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845,
+		},
+	},
+	/* VFE1 */
+	{
+		.clock = { "gcc_axi_hf", "gcc_axi_sf", "camnoc_axi",
+			   "camnoc_dcd_xo", "cpas_ahb", "slow_ahb_src",
+			   "vfe1", "vfe1_axi", "vfe1_dsp" },
+		.clock_rate = { { 0 }, { 0 }, { 320000000, 400000000, 480000000 },
+				{ 0 }, { 0 }, { 80000000 },
+				{ 400000000, 558000000, 637000000, 760000000 },
+				{ 0 }, { 0 } },
+		.reg = { "vfe1" },
+		.interrupt = { "vfe1" },
+		.vfe = {
+			.line_num = 3,
+			.has_pd = true,
+			.pd_name = "ife1",
+			.hw_ops = &vfe_ops_170,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845,
+		},
+	},
+	/* VFE_LITE0 */
+	{
+		.clock = { "gcc_axi_hf", "gcc_axi_sf", "camnoc_axi",
+			   "camnoc_dcd_xo", "cpas_ahb", "slow_ahb_src",
+			   "vfe_lite0" },
+		.clock_rate = { { 0 }, { 0 }, { 320000000, 400000000, 480000000 },
+				{ 0 }, { 0 }, { 80000000 },
+				{ 320000000, 400000000, 480000000, 600000000 } },
+		.reg = { "vfe_lite0" },
+		.interrupt = { "vfe_lite0" },
+		.vfe = {
+			.is_lite = true,
+			.line_num = 4,
+			.hw_ops = &vfe_ops_170,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845,
+		},
+	},
+	/* VFE_LITE1 */
+	{
+		.clock = { "gcc_axi_hf", "gcc_axi_sf", "camnoc_axi",
+			   "camnoc_dcd_xo", "cpas_ahb", "slow_ahb_src",
+			   "vfe_lite1" },
+		.clock_rate = { { 0 }, { 0 }, { 320000000, 400000000, 480000000 },
+				{ 0 }, { 0 }, { 80000000 },
+				{ 320000000, 400000000, 480000000, 600000000 } },
+		.reg = { "vfe_lite1" },
+		.interrupt = { "vfe_lite1" },
+		.vfe = {
+			.is_lite = true,
+			.line_num = 4,
+			.hw_ops = &vfe_ops_170,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845,
+		},
+	},
+};
+
+static const struct resources_icc icc_res_sc8180x[] = {
+	{ .name = "ahb", .icc_bw_tbl = { .avg = 38400, .peak = 76800 } },
+	{ .name = "hf_0", .icc_bw_tbl = { .avg = 2097152, .peak = 2097152 } },
+	{ .name = "sf_0", .icc_bw_tbl = { .avg = 2097152, .peak = 2097152 } },
+	{ .name = "hf_1", .icc_bw_tbl = { .avg = 2097152, .peak = 2097152 } },
+};
+
+static const struct camss_resources sc8180x_resources = {
+	.version = CAMSS_8180X,
+	.pd_name = "top",
+	.csiphy_res = csiphy_res_sc8180x,
+	.csid_res = csid_res_sc8180x,
+	.vfe_res = vfe_res_sc8180x,
+	.icc_res = icc_res_sc8180x,
+	.icc_path_num = ARRAY_SIZE(icc_res_sc8180x),
+	.csiphy_num = ARRAY_SIZE(csiphy_res_sc8180x),
+	.csid_num = ARRAY_SIZE(csid_res_sc8180x),
+	.vfe_num = ARRAY_SIZE(vfe_res_sc8180x),
+};
+
 static const struct of_device_id camss_dt_match[] = {
+	{ .compatible = "qcom,sc8180x-camss", .data = &sc8180x_resources },
 	{ .compatible = "qcom,msm8916-camss", .data = &msm8916_resources },
 	{ .compatible = "qcom,msm8939-camss", .data = &msm8939_resources },
 	{ .compatible = "qcom,msm8953-camss", .data = &msm8953_resources },

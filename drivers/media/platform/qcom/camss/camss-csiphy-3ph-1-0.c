@@ -1105,6 +1105,10 @@ static void csiphy_gen2_config_lanes(struct csiphy_device *csiphy,
 			val = r->reg_data;
 			break;
 		}
+		/* SC8180X native D-PHY uses a one-cycle data-lane receive delay. */
+		if (csiphy->camss->res->version == CAMSS_8180X &&
+		    r->reg_addr <= 0x600 && !(r->reg_addr & 0x1ff))
+			val |= 1;
 		writel_relaxed(val, csiphy->base + r->reg_addr);
 		if (r->delay_us)
 			udelay(r->delay_us);
@@ -1133,6 +1137,7 @@ static bool csiphy_is_gen2(u32 version)
 	case CAMSS_6150:
 	case CAMSS_6350:
 	case CAMSS_7280:
+	case CAMSS_8180X:
 	case CAMSS_8250:
 	case CAMSS_8280XP:
 	case CAMSS_8300:
@@ -1235,6 +1240,7 @@ static int csiphy_init(struct csiphy_device *csiphy)
 		regs->lane_regs = &lane_regs_sm8250[0];
 		regs->lane_array_size = ARRAY_SIZE(lane_regs_sm8250);
 		break;
+	case CAMSS_8180X:
 	case CAMSS_8280XP:
 		regs->lane_regs = &lane_regs_sc8280xp[0];
 		regs->lane_array_size = ARRAY_SIZE(lane_regs_sc8280xp);

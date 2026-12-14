@@ -9,6 +9,7 @@
  */
 #include <linux/clk.h>
 #include <linux/completion.h>
+#include <linux/ctype.h>
 #include <linux/interrupt.h>
 #include <linux/iommu.h>
 #include <linux/mutex.h>
@@ -346,6 +347,7 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 	case CAMSS_6350:
 	case CAMSS_7280:
 	case CAMSS_8x96:
+	case CAMSS_8180X:
 	case CAMSS_8250:
 	case CAMSS_8280XP:
 	case CAMSS_8300:
@@ -447,9 +449,11 @@ u32 vfe_hw_version(struct vfe_device *vfe)
  * @vfe: VFE Device
  * @wm: Write master id
  */
+#define VFE_DUMMY_BUF ((struct camss_buffer *)1UL)
+
 void vfe_buf_done(struct vfe_device *vfe, int wm)
 {
-	struct vfe_line *line = &vfe->line[vfe->wm_output_map[wm]];
+	struct vfe_line *line;
 	const struct vfe_hw_ops *ops = vfe->res->hw_ops;
 	struct camss_buffer *ready_buf;
 	struct vfe_output *output;
@@ -457,44 +461,64 @@ void vfe_buf_done(struct vfe_device *vfe, int wm)
 	u32 index;
 	u64 ts = ktime_get_ns();
 
+	if (wm < 0 || wm >= MSM_VFE_IMAGE_MASTERS_NUM)
+		return;
+
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
-	if (vfe->wm_output_map[wm] == VFE_LINE_NONE) {
+	if (vfe->wm_output_map[wm] == VFE_LINE_NONE ||
+	    vfe->wm_output_map[wm] >= vfe->res->line_num) {
 		dev_err_ratelimited(vfe->camss->dev,
 				    "Received wm done for unmapped index\n");
 		goto out_unlock;
 	}
-	output = &vfe->line[vfe->wm_output_map[wm]].output;
+	line = &vfe->line[vfe->wm_output_map[wm]];
+	output = &line->output;
 
 	ready_buf = output->buf[0];
-	if (!ready_buf) {
-		dev_err_ratelimited(vfe->camss->dev,
-				    "Missing ready buf %d!\n", output->state);
+	if (!ready_buf)
 		goto out_unlock;
+
+	if (ready_buf != VFE_DUMMY_BUF) {
+		ready_buf->vb.vb2_buf.timestamp = ts;
+		ready_buf->vb.sequence = output->sequence++;
 	}
 
-	ready_buf->vb.vb2_buf.timestamp = ts;
-	ready_buf->vb.sequence = output->sequence++;
-
+	/*
+	 * Titan 17x VFE_BUS_WM_IMAGE_ADDR is a 2-deep hardware FIFO:
+	 * buf[0] just completed; buf[1] is now active in hardware for the next
+	 * frame, so shift buf[1] -> buf[0] and push the next pending buffer
+	 * into FIFO slot 1. Only fall back to VFE_DUMMY_BUF on total underrun.
+	 */
 	index = 0;
 	output->buf[0] = output->buf[1];
+	output->buf[1] = NULL;
 	if (output->buf[0])
 		index = 1;
 
 	output->buf[index] = vfe_buf_get_pending(output);
 
 	if (output->buf[index]) {
+		output->gen2.active_num = index + 1;
 		ops->vfe_wm_update(vfe, output->wm_idx[0],
 				   output->buf[index]->addr[0],
 				   line);
 		ops->reg_update(vfe, line->id);
+	} else if (!output->buf[0] && vfe->camss->dummy_buf_iova) {
+		output->buf[0] = VFE_DUMMY_BUF;
+		output->gen2.active_num = 1;
+		ops->vfe_wm_update(vfe, output->wm_idx[0],
+				   vfe->camss->dummy_buf_iova,
+				   line);
+		ops->reg_update(vfe, line->id);
 	} else {
-		output->gen2.active_num--;
+		output->gen2.active_num = output->buf[0] ? 1 : 0;
 	}
 
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
-	vb2_buffer_done(&ready_buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+	if (ready_buf != VFE_DUMMY_BUF)
+		vb2_buffer_done(&ready_buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 
 	return;
 
@@ -545,6 +569,9 @@ int vfe_enable_output_v2(struct vfe_line *line)
 
 	ops->vfe_wm_start(vfe, output->wm_idx[0], line);
 
+	/* Fill the 2-deep hardware FIFO with real buffers (buf[0] -> active, buf[1] -> next) */
+	output->buf[0] = NULL;
+	output->buf[1] = NULL;
 	for (i = 0; i < CAMSS_INIT_BUF_COUNT; i++) {
 		output->buf[i] = vfe_buf_get_pending(output);
 		if (!output->buf[i])
@@ -552,6 +579,14 @@ int vfe_enable_output_v2(struct vfe_line *line)
 		output->gen2.active_num++;
 		ops->vfe_wm_update(vfe, output->wm_idx[0],
 				   output->buf[i]->addr[0], line);
+		ops->reg_update(vfe, line->id);
+	}
+
+	if (output->gen2.active_num == 0 && vfe->camss->dummy_buf_iova) {
+		output->buf[0] = VFE_DUMMY_BUF;
+		output->gen2.active_num = 1;
+		ops->vfe_wm_update(vfe, output->wm_idx[0],
+				   vfe->camss->dummy_buf_iova, line);
 		ops->reg_update(vfe, line->id);
 	}
 
@@ -638,6 +673,8 @@ error_get_output:
 	mutex_lock(&vfe->stream_lock);
 
 	vfe->stream_count--;
+	if (!vfe->stream_count && vfe->res->hw_ops->vfe_halt)
+		vfe->res->hw_ops->vfe_halt(vfe);
 
 	mutex_unlock(&vfe->stream_lock);
 
@@ -778,7 +815,7 @@ void vfe_buf_add_pending(struct vfe_output *output,
  * @output: VFE output
  * @state: vb2 buffer state
  */
-static void vfe_buf_flush_pending(struct vfe_output *output,
+static void __maybe_unused vfe_buf_flush_pending(struct vfe_output *output,
 				  enum vb2_buffer_state state)
 {
 	struct camss_buffer *buf;
@@ -844,6 +881,8 @@ int vfe_disable(struct vfe_line *line)
 	mutex_lock(&vfe->stream_lock);
 
 	vfe->stream_count--;
+	if (!vfe->stream_count && vfe->res->hw_ops->vfe_halt)
+		vfe->res->hw_ops->vfe_halt(vfe);
 
 	mutex_unlock(&vfe->stream_lock);
 
@@ -918,6 +957,9 @@ static int vfe_match_clock_names(struct vfe_device *vfe,
 	return (!strcmp(clock->name, vfe_name) ||
 		!strcmp(clock->name, vfe_lite_name) ||
 		!strcmp(clock->name, "vfe_lite") ||
+		(vfe->res->is_lite &&
+		 !strncmp(clock->name, "vfe_lite", 8) &&
+		 isdigit((unsigned char)clock->name[8])) ||
 		!strcmp(clock->name, "camnoc_axi") ||
 		!strcmp(clock->name, "camnoc_rt_axi"));
 }
@@ -1183,26 +1225,50 @@ int vfe_flush_buffers(struct camss_video *vid,
 	struct vfe_line *line = container_of(vid, struct vfe_line, video_out);
 	struct vfe_device *vfe = to_vfe(line);
 	struct vfe_output *output;
+	struct camss_buffer *buf, *t;
+	struct camss_buffer *b0 = NULL, *b1 = NULL, *blast = NULL;
+	struct list_head local_pending;
 	unsigned long flags;
 
 	output = &line->output;
+	INIT_LIST_HEAD(&local_pending);
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
-	vfe_buf_flush_pending(output, state);
+	list_splice_init(&output->pending_bufs, &local_pending);
 
-	if (output->buf[0])
-		vb2_buffer_done(&output->buf[0]->vb.vb2_buf, state);
+	if (output->buf[0]) {
+		b0 = output->buf[0];
+		output->buf[0] = NULL;
+	}
 
-	if (output->buf[1])
-		vb2_buffer_done(&output->buf[1]->vb.vb2_buf, state);
+	if (output->buf[1]) {
+		b1 = output->buf[1];
+		output->buf[1] = NULL;
+	}
 
 	if (output->last_buffer) {
-		vb2_buffer_done(&output->last_buffer->vb.vb2_buf, state);
+		blast = output->last_buffer;
 		output->last_buffer = NULL;
 	}
 
+	output->gen2.active_num = 0;
+
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+	list_for_each_entry_safe(buf, t, &local_pending, queue) {
+		vb2_buffer_done(&buf->vb.vb2_buf, state);
+		list_del(&buf->queue);
+	}
+
+	if (b0 && b0 != VFE_DUMMY_BUF)
+		vb2_buffer_done(&b0->vb.vb2_buf, state);
+
+	if (b1 && b1 != VFE_DUMMY_BUF)
+		vb2_buffer_done(&b1->vb.vb2_buf, state);
+
+	if (blast && blast != VFE_DUMMY_BUF)
+		vb2_buffer_done(&blast->vb.vb2_buf, state);
 
 	return 0;
 }
@@ -2006,6 +2072,7 @@ static int vfe_bpl_align_rdi(struct vfe_device *vfe)
 	case CAMSS_6150:
 	case CAMSS_6350:
 	case CAMSS_7280:
+	case CAMSS_8180X:
 	case CAMSS_8250:
 	case CAMSS_8280XP:
 	case CAMSS_8300:
@@ -2171,9 +2238,6 @@ void msm_vfe_unregister_entities(struct vfe_device *vfe)
 {
 	int i;
 
-	mutex_destroy(&vfe->power_lock);
-	mutex_destroy(&vfe->stream_lock);
-
 	for (i = 0; i < vfe->res->line_num; i++) {
 		struct v4l2_subdev *sd = &vfe->line[i].subdev;
 		struct camss_video *video_out = &vfe->line[i].video_out;
@@ -2182,6 +2246,9 @@ void msm_vfe_unregister_entities(struct vfe_device *vfe)
 		v4l2_device_unregister_subdev(sd);
 		media_entity_cleanup(&sd->entity);
 	}
+
+	mutex_destroy(&vfe->power_lock);
+	mutex_destroy(&vfe->stream_lock);
 }
 
 bool vfe_is_lite(struct vfe_device *vfe)
