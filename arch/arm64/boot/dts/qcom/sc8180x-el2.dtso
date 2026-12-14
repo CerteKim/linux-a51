@@ -91,7 +91,24 @@
 	qcom,needs-tzmem;
 };
 
+&remoteproc_mpss {
+	qcom,broken-reset;
+	qcom,needs-tzmem;
+};
+
+&rmtfs_mem {
+	qcom,el2-preassigned;
+};
+
+&wifi {
+	qcom,msa-fixed-perm;
+};
+
 &{/pmic-glink} {
+	status = "disabled";
+};
+
+&mdss_dp0 {
 	status = "disabled";
 };
 
