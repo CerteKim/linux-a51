@@ -2470,7 +2470,18 @@ static const struct spmi_regulator_data pms405_regulators[] = {
 	{ }
 };
 
+/* Xiaomi Book S 12.4 (a51) camera-only SPMI LDO table on PMIC A (pmic@1). */
+static const struct spmi_regulator_data a51_camera_regulators[] = {
+	{ "l1",  0x4000, "vdd_l1" },
+	{ "l2",  0x4100, "vdd_l2" },
+	{ "l10", 0x4900, "vdd_l10" },
+	{ "l14", 0x4d00, "vdd_l14" },
+	{ "l17", 0x5000, "vdd_l17" },
+	{ }
+};
+
 static const struct of_device_id qcom_spmi_regulator_match[] = {
+	{ .compatible = "xiaomi,a51-camera-spmi-regulators", .data = a51_camera_regulators },
 	{ .compatible = "qcom,pm6125-regulators", .data = &pm6125_regulators },
 	{ .compatible = "qcom,pm660-regulators", .data = &pm660_regulators },
 	{ .compatible = "qcom,pm660l-regulators", .data = &pm660l_regulators },
