@@ -1270,10 +1270,10 @@ static int wcd934x_set_sido_input_src(struct wcd934x_codec *wcd, int sido_src)
 
 static int wcd934x_enable_ana_bias_and_sysclk(struct wcd934x_codec *wcd)
 {
-	scoped_guard(mutex, &wcd->sysclk_mutex) {
-		if (++wcd->sysclk_users != 1)
-			return 0;
-	}
+	guard(mutex)(&wcd->sysclk_mutex);
+
+	if (++wcd->sysclk_users != 1)
+		return 0;
 
 	regmap_update_bits(wcd->regmap, WCD934X_ANA_BIAS,
 			   WCD934X_ANA_BIAS_EN_MASK,
@@ -1330,10 +1330,13 @@ static int wcd934x_enable_ana_bias_and_sysclk(struct wcd934x_codec *wcd)
 
 static int wcd934x_disable_ana_bias_and_syclk(struct wcd934x_codec *wcd)
 {
-	scoped_guard(mutex, &wcd->sysclk_mutex) {
-		if (--wcd->sysclk_users != 0)
-			return 0;
-	}
+	guard(mutex)(&wcd->sysclk_mutex);
+
+	if (WARN_ON_ONCE(wcd->sysclk_users <= 0))
+		return 0;
+
+	if (--wcd->sysclk_users != 0)
+		return 0;
 
 	regmap_update_bits(wcd->regmap, WCD934X_CLK_SYS_MCLK_PRG,
 			   WCD934X_EXT_CLK_BUF_EN_MASK |
@@ -1360,15 +1363,6 @@ static int __wcd934x_cdc_mclk_enable(struct wcd934x_codec *wcd, bool enable)
 		}
 		ret = wcd934x_enable_ana_bias_and_sysclk(wcd);
 	} else {
-		int val;
-
-		regmap_read(wcd->regmap, WCD934X_CDC_CLK_RST_CTRL_SWR_CONTROL,
-			    &val);
-
-		/* Don't disable clock if soundwire using it.*/
-		if (val & WCD934X_CDC_SWR_CLK_EN_MASK)
-			return 0;
-
 		wcd934x_disable_ana_bias_and_syclk(wcd);
 		clk_disable_unprepare(wcd->extclk);
 	}
