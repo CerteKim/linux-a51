@@ -1401,6 +1401,7 @@ static struct clk_branch gcc_aggre_noc_pcie_tbu_clk = {
 		.hw.init = &(struct clk_init_data){
 			.name = "gcc_aggre_noc_pcie_tbu_clk",
 			.ops = &clk_branch2_ops,
+			.flags = CLK_IGNORE_UNUSED,
 		},
 	},
 };
@@ -1669,6 +1670,7 @@ static struct clk_branch gcc_disp_hf_axi_clk = {
 		.hw.init = &(struct clk_init_data){
 			.name = "gcc_disp_hf_axi_clk",
 			.ops = &clk_branch2_ops,
+			.flags = CLK_IGNORE_UNUSED,
 		},
 	},
 };
@@ -1682,6 +1684,7 @@ static struct clk_branch gcc_disp_sf_axi_clk = {
 		.hw.init = &(struct clk_init_data){
 			.name = "gcc_disp_sf_axi_clk",
 			.ops = &clk_branch2_ops,
+			.flags = CLK_IGNORE_UNUSED,
 		},
 	},
 };
