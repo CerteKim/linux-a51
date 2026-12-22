@@ -3,9 +3,9 @@
  * Copyright (c) 2015, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/platform_device.h>
-#include <linux/pm_clock.h>
 #include <linux/pm_runtime.h>
 #include <dt-bindings/phy/phy.h>
 
@@ -687,23 +687,27 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = devm_pm_clk_create(dev);
-	if (ret)
-		return ret;
+	phy->ahb_clk = devm_clk_get(dev, "iface");
+	if (IS_ERR(phy->ahb_clk))
+		return dev_err_probe(dev, PTR_ERR(phy->ahb_clk),
+				     "Unable to get iface clk\n");
 
-	ret = pm_clk_add(dev, "iface");
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "Unable to get iface clk\n");
+	ret = clk_prepare_enable(phy->ahb_clk);
+	if (ret)
+		return dev_err_probe(dev, ret, "Unable to enable iface clk\n");
 
 	if (phy->cfg->ops.pll_init) {
 		ret = phy->cfg->ops.pll_init(phy);
-		if (ret)
+		if (ret) {
+			clk_disable_unprepare(phy->ahb_clk);
 			return dev_err_probe(dev, ret,
 					     "PLL init failed; need separate clk driver\n");
+		}
 	}
 
 	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,
 				     phy->provided_clocks);
+	clk_disable_unprepare(phy->ahb_clk);
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "Failed to register clk provider\n");
@@ -711,16 +715,11 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static const struct dev_pm_ops dsi_phy_pm_ops = {
-	SET_RUNTIME_PM_OPS(pm_clk_suspend, pm_clk_resume, NULL)
-};
-
 static struct platform_driver dsi_phy_platform_driver = {
 	.probe      = dsi_phy_driver_probe,
 	.driver     = {
 		.name   = "msm_dsi_phy",
 		.of_match_table = dsi_phy_dt_match,
-		.pm = &dsi_phy_pm_ops,
 	},
 };
 
@@ -745,6 +744,13 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 		return -EINVAL;
 
 	dev = &phy->pdev->dev;
+
+	ret = clk_prepare_enable(phy->ahb_clk);
+	if (ret) {
+		DRM_DEV_ERROR(dev, "%s: iface clk enable failed, %d\n",
+			__func__, ret);
+		goto clk_en_fail;
+	}
 
 	ret = pm_runtime_resume_and_get(dev);
 	if (ret) {
@@ -792,8 +798,10 @@ pll_restor_fail:
 phy_en_fail:
 	regulator_bulk_disable(phy->cfg->num_regulators, phy->supplies);
 reg_en_fail:
-	pm_runtime_put(dev);
+	pm_runtime_put_sync(dev);
 res_en_fail:
+	clk_disable_unprepare(phy->ahb_clk);
+clk_en_fail:
 	return ret;
 }
 
@@ -805,7 +813,8 @@ void msm_dsi_phy_disable(struct msm_dsi_phy *phy)
 	phy->cfg->ops.disable(phy);
 
 	regulator_bulk_disable(phy->cfg->num_regulators, phy->supplies);
-	pm_runtime_put(&phy->pdev->dev);
+	pm_runtime_put_sync(&phy->pdev->dev);
+	clk_disable_unprepare(phy->ahb_clk);
 }
 
 void msm_dsi_phy_set_usecase(struct msm_dsi_phy *phy,
