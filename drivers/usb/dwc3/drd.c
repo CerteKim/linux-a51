@@ -536,6 +536,9 @@ static int dwc3_setup_role_switch(struct dwc3 *dwc)
 		}
 	}
 
+	if (dwc->role_switch_default_mode == USB_DR_MODE_PERIPHERAL)
+		pm_runtime_allow(dwc->dev);
+
 	return 0;
 }
 #else

@@ -1234,7 +1234,6 @@
 &usb_prim_dwc3 {
 	dr_mode = "otg";
 	usb-role-switch;
-	role-switch-default-mode = "host";
 };
 
 &usb_prim_dwc3_hs {
