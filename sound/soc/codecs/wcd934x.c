@@ -1770,6 +1770,8 @@ static int wcd934x_slim_set_hw_params(struct wcd934x_codec *wcd,
 		}
 	}
 
+	if (dai_data->sruntime)
+		slim_stream_free(dai_data->sruntime);
 	dai_data->sruntime = slim_stream_allocate(wcd->sdev, "WCD934x-SLIM");
 
 	return 0;
@@ -1878,6 +1880,11 @@ static int wcd934x_hw_free(struct snd_pcm_substream *substream,
 	dai_data = &wcd->dai[dai->id];
 
 	kfree(dai_data->sconfig.chs);
+	dai_data->sconfig.chs = NULL;
+	if (dai_data->sruntime) {
+		slim_stream_free(dai_data->sruntime);
+		dai_data->sruntime = NULL;
+	}
 
 	return 0;
 }
