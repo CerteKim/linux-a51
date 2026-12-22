@@ -5,6 +5,8 @@
 #include <linux/clk.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/interconnect.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
@@ -2206,6 +2208,11 @@ int a6xx_gmu_wrapper_init(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
 	if (!pdev)
 		return -ENODEV;
 
+	if (!device_is_bound(&pdev->dev)) {
+		put_device(&pdev->dev);
+		return -EPROBE_DEFER;
+	}
+
 	gmu->dev = &pdev->dev;
 
 	ret = of_dma_configure(gmu->dev, node, true);
@@ -2292,6 +2299,11 @@ int a6xx_gmu_init(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
 
 	if (!pdev)
 		return -ENODEV;
+
+	if (!device_is_bound(&pdev->dev)) {
+		put_device(&pdev->dev);
+		return -EPROBE_DEFER;
+	}
 
 	gmu->dev = &pdev->dev;
 
@@ -2496,4 +2508,37 @@ err_put_device:
 	put_device(gmu->dev);
 
 	return ret;
+}
+
+static int a6xx_gmu_probe(struct platform_device *pdev)
+{
+	return 0;
+}
+
+static const struct of_device_id a6xx_gmu_dt_match[] = {
+	{ .compatible = "qcom,adreno-gmu" },
+	{ .compatible = "qcom,adreno-gmu-wrapper" },
+	{ .compatible = "qcom,adreno-rgmu" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, a6xx_gmu_dt_match);
+
+static struct platform_driver a6xx_gmu_driver = {
+	.probe = a6xx_gmu_probe,
+	.driver = {
+		.name = "a6xx-gmu",
+		.of_match_table = a6xx_gmu_dt_match,
+		.suppress_bind_attrs = true,
+	},
+	.driver_managed_dma = true,
+};
+
+void __init a6xx_gmu_register(void)
+{
+	platform_driver_register(&a6xx_gmu_driver);
+}
+
+void __exit a6xx_gmu_unregister(void)
+{
+	platform_driver_unregister(&a6xx_gmu_driver);
 }
